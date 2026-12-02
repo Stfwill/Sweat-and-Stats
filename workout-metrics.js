@@ -114,6 +114,98 @@ function blockTime(block, now) {
   return timing ? (timing.ms || 0) + (timing.start == null ? 0 : Math.max(0, now - timing.start)) : 0;
 }
 
+const TIMER_STATE_KEY = "sw2_timer_state";
+let timerState = JSON.parse(localStorage.getItem(TIMER_STATE_KEY) || "null") || {
+  rest:{ms:0,start:null}, pausedMs:0, pausedAt:null, resumeIds:[]
+};
+function saveTimerState() { localStorage.setItem(TIMER_STATE_KEY, JSON.stringify(timerState)); }
+function resetTimerState() {
+  timerState={rest:{ms:0,start:null},pausedMs:0,pausedAt:null,resumeIds:[]};
+  saveTimerState();
+}
+function restTime(now=elapsedNow()) {
+  const rest=timerState.rest;
+  return (rest.ms||0)+(rest.start==null?0:Math.max(0,now-rest.start));
+}
+function stopRestTimer() {
+  if(timerState.rest.start!=null) timerState.rest={ms:restTime(),start:null};
+  saveTimerState();
+  updateTimerControls();
+}
+function toggleRestTimer() {
+  if(timerState.rest.start!=null) stopRestTimer();
+  else {
+    if(!running) startTimer();
+    timerState.rest.start=elapsedNow();
+    saveTimerState();
+    updateTimerControls();
+  }
+}
+function pausedTime() {
+  return timerState.pausedMs+(timerState.pausedAt==null?0:Math.max(0,Date.now()-timerState.pausedAt));
+}
+function exerciseTime(now=elapsedNow(),list=exercises) {
+  const seen=new Set();
+  return list.reduce((total,exercise)=>{
+    if(exercise.kind==="cardio")return total+(exercise.done?Math.max(0,Number(exercise.minutes)||0)*60000:0);
+    if(!exercise.timing)return total;
+    const key=exercise.pairId||exercise.id;
+    if(seen.has(key))return total;
+    seen.add(key);
+    return total+blockTime([exercise],now);
+  },0);
+}
+function timingSummary(duration=elapsedNow(),list=exercises) {
+  return {workoutMs:duration,exerciseMs:exerciseTime(duration,list),restMs:restTime(duration),pausedMs:pausedTime()};
+}
+function updateTimerControls() {
+  if(!$("timer"))return;
+  $("timer").textContent=fmt(elapsedNow());
+  $("exerciseTotal").textContent=fmt(exerciseTime());
+  $("restTotal").textContent=fmt(restTime());
+  $("startBtn").textContent=elapsedNow()?"Resume Workout":"Start Workout";
+  $("startBtn").classList.toggle("hidden",running);
+  $("pauseBtn").classList.toggle("hidden",!running);
+  $("restBtn").textContent=timerState.rest.start!=null?"End Rest":"Rest / Transition";
+  $("restBtn").disabled=!running&&timerState.rest.start==null;
+}
+function pauseExerciseBlocksForWorkout() {
+  const now=elapsedNow(),ids=[];
+  const seen=new Set();
+  for(const exercise of exercises) {
+    const block=exerciseBlock(exercise);
+    if(seen.has(block[0]))continue;
+    seen.add(block[0]);
+    if(block[0].done||block[0].timing?.start==null)continue;
+    ids.push(block[0].id);
+    setBlockTiming(block,{ms:blockTime(block,now),start:null});
+  }
+  timerState.resumeIds=ids;
+  if(timerState.rest.start!=null) timerState.rest={ms:restTime(now),start:null};
+  saveTimerState();
+}
+function showResumeChoices() {
+  const eligible=timerState.resumeIds.map(id=>exercises.find(ex=>ex.id===id))
+    .filter(ex=>ex&&!ex.done&&ex.timing?.start==null);
+  timerState.resumeIds=[];
+  saveTimerState();
+  if(!eligible.length)return;
+  $("resumeChoices").innerHTML=eligible.map(ex=>`<label class="check-row"><input type="checkbox" value="${escapeHistoryText(ex.id)}" ${eligible.length===1?"checked":""}> Continue the timer for ${escapeHistoryText(ex.name)}?</label>`).join("");
+  $("resumeDialog").showModal();
+}
+function continueSelectedExercises() {
+  const ids=new Set([...$("resumeChoices").querySelectorAll("input:checked")].map(input=>input.value));
+  for(const exercise of exercises) {
+    if(ids.has(exercise.id)&&!exercise.done) {
+      const block=exerciseBlock(exercise);
+      setBlockTiming(block,{ms:blockTime(block,elapsedNow()),start:elapsedNow()});
+    }
+  }
+  $("resumeDialog").close();
+  persist();
+  renderToday();
+}
+
 function renderExerciseTiming(exercise, index) {
   if (exercise.kind === "cardio") return "";
   const block = exerciseBlock(exercise);
@@ -127,7 +219,7 @@ function renderExerciseTiming(exercise, index) {
   return `<div class="exercise-timing">
     <div class="small"><strong>${escapeHistoryText(label)}</strong> · <span data-exercise-time="${index}">${fmt(time)}</span></div>
     <div class="actions">
-      <button class="ghost" onclick="toggleExerciseTiming(${index})">${active ? (paired ? "Finish Pair" : "Finish Exercise") : time ? "Resume Timer" : paired ? "Start Pair" : "Start Exercise"}</button>
+      <button class="ghost" ${block.some(item=>item.done)?"disabled":""} onclick="toggleExerciseTiming(${index})">${active ? "Pause Exercise" : time ? "Resume Exercise" : paired ? "Start Pair" : "Start Exercise"}</button>
       <button class="ghost" onclick="editExerciseTiming(${index})">Edit Time</button>
       <button class="ghost" onclick="${paired ? "unpairExercises" : "openExercisePairing"}(${index})">${paired ? "Unpair" : "Pair Exercises"}</button>
     </div>
@@ -157,11 +249,13 @@ function stopExerciseTimers() {
 
 function toggleExerciseTiming(index) {
   const block = exerciseBlock(exercises[index]);
+  if(block.some(exercise=>exercise.done))return;
   const wasRunning = block[0].timing?.start != null;
-  stopExerciseTimers();
-  if (!wasRunning) {
-    startTimer();
-    setBlockTiming(block, {ms:blockTime(block, elapsedNow()), start:elapsedNow()});
+  if(wasRunning)setBlockTiming(block,{ms:blockTime(block,elapsedNow()),start:null});
+  else{
+    if(!running)startTimer();
+    stopRestTimer();
+    setBlockTiming(block,{ms:blockTime(block,elapsedNow()),start:elapsedNow()});
   }
   persist();
   renderToday();
@@ -289,7 +383,12 @@ function finishCalories() {
 }
 
 function calorieSummary(calories) {
-  return calories?.kcal == null ? "" : `${calories.kcal} active cal (${calories.source})`;
+  return calories?.kcal == null ? "" : `${calories.kcal} cal (${calories.source})`;
+}
+
+function activeCalorieLabel(calories) {
+  return calories?.source==="Watch"?"Watch active calories":
+    calories?.source==="Manual"?"Active calories (manual)":"Estimated active calories";
 }
 
 function calorieBreakdownHtml(calories) {
@@ -334,3 +433,4 @@ function renderFinishTimingEdits() {
   }).join("");
   $("finishTimingEdits").innerHTML = rows ? `<details><summary>Edit exercise times</summary>${rows}</details>` : "";
 }
+
