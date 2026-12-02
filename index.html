@@ -319,7 +319,7 @@ function correctNovember30Elliptical(){
   for(const workout of history){
     const day=new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(workout.date));
     if(workout.nov30EllipticalCorrected||day!=="11/30/2026"||Math.round((workout.duration||0)/60000)!==49||Number(workout.calories?.kcal)!==223)continue;
-    const elliptical=(workout.exercises||[]).find(ex=>ex.name==="Elliptical");
+    const elliptical=(workout.exercises||[]).find(ex=>/^Elliptical(?:\s*\(|$)/i.test(ex.name||""));
     if(!elliptical)continue;
     const fields={minutes:20,resistance:5,distance:1,machineCalories:150,watts:45};
     for(const [key,value] of Object.entries(fields))if(String(elliptical[key]??"")!==String(value)){elliptical[key]=value;changed=true}
@@ -401,7 +401,7 @@ const CARDIO_FIELDS={
   Elliptical:[["watts","Watts (W)","W"],["resistance","Resistance level","resistance"],["distance","Distance (miles)","mi"],["machineCalories","Machine calories","machine calories"]],
   "Treadmill Walk":[["incline","Incline (%)","% incline"],["speed","Speed (mph)","mph"],["distance","Distance (miles)","mi"],["machineCalories","Machine calories","machine calories"]]
 };
-function cardioFields(ex){return CARDIO_FIELDS[ex.name]||(/treadmill/i.test(ex.name)?CARDIO_FIELDS["Treadmill Walk"]:null)}
+function cardioFields(ex){return CARDIO_FIELDS[ex.name]||(/^elliptical(?:\s*\(|$)/i.test(ex.name||"")?CARDIO_FIELDS.Elliptical:/treadmill/i.test(ex.name||"")?CARDIO_FIELDS["Treadmill Walk"]:null)}
 function cardioInputs(ex,i){
   const fields=cardioFields(ex);if(!fields)return "";
   return `<div class="grid2">${fields.map(([key,label])=>`<div class="field"><label>${label} (optional)</label><input type="number" min="0" step="any" inputmode="decimal" value="${escapeHistoryText(ex[key])}" oninput="updateCardio(${i},'${key}',this.value)"></div>`).join("")}</div>`;
